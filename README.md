@@ -53,7 +53,17 @@ conda activate artu
 
 ## Data preparation
 
-The ASTEC simulations are stored as HDF5 files on the ASSAS Data Hub (access requires credentials). The scripts in [src/dataset_generation/download_and_explore/](src/dataset_generation/download_and_explore/) prepare them for dataset generation:
+The ASTEC simulations are publicly available on the Hugging Face mirror [assas-data/ASSAS-PWR-1300](https://huggingface.co/datasets/assas-data/ASSAS-PWR-1300) (1,846 records, ~7.4 TB in total, 2-16 GB per simulation). To explore the collection and download only a subset, a light local web application is provided:
+
+```bash
+python -m src.hf_data_explorer.app
+```
+
+It lists every simulation (scenario name, scenario type, size, number of steps, duration) on a single page, with filters by name and by scenario, and generates a ready-to-run bash script (curl-based, resumable, skips existing files) that downloads only the selected records. No credentials and no dependencies beyond the Python standard library are required.
+
+The files are stored on the mirror as `data/<uuid>.nc`. They are byte-identical copies of the original ASTEC HDF5 outputs (NetCDF-4 is an HDF5 container), so they can be read directly by `h5py`: rename them to `.h5` with the simulation name (given by `scenarios.csv` on the mirror), then number them with [rename_files_with_numbers.py](src/dataset_generation/download_and_explore/rename_files_with_numbers.py) as in step 3 below. Note that scenario names are not unique on the mirror (re-uploads and partial/full variants exist); the generated download script disambiguates them with the upload UUID.
+
+The original download route from the ASSAS Data Hub (access requires credentials) is still available through the scripts in [src/dataset_generation/download_and_explore/](src/dataset_generation/download_and_explore/):
 
 1. [dataset_download.py](src/dataset_generation/download_and_explore/dataset_download.py) downloads all valid simulations from the Data Hub;
 2. [change_name_hdf5_file.py](src/dataset_generation/download_and_explore/change_name_hdf5_file.py) renames each file with the simulation name stored on the Data Hub;
@@ -127,6 +137,7 @@ LB-LOCA trajectory 844. Left: latent trajectory obtained by encoding the ASTEC s
     │   ├── download_and_explore/    # download and renaming of the ASTEC HDF5 files
     │   ├── dataset/                 # normalized training, validation and test datasets
     │   └── sliced_dataset/          # time-windowed training and validation datasets
+    ├── hf_data_explorer/            # local web app to explore the HF dataset and download a subset
     └── models/AE_NODE/
         ├── training/                # architecture, losses and training loop
         └── testing/                 # evaluation, baseline and error plots

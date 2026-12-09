@@ -21,3 +21,4 @@ tips.md
 explore_data.ipynb
 ONLY_DECODER/
 *.pkl
+src/hf_data_explorer/scenarios.csv
