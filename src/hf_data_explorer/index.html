@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ASSAS-PWR-1300 — data explorer</title>
+<style>
+  :root { font-family: system-ui, -apple-system, sans-serif; }
+  body { margin: 0; color: #1a1a1a; }
+  header { padding: 12px 20px; border-bottom: 1px solid #ddd; }
+  h1 { font-size: 18px; margin: 0 0 10px; }
+  .controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  input[type=text], select { padding: 6px 8px; border: 1px solid #bbb; border-radius: 6px; font-size: 13px; }
+  input[type=text] { width: 260px; }
+  button { padding: 6px 12px; border: 1px solid #bbb; background: #f7f7f7; border-radius: 6px; cursor: pointer; font-size: 13px; }
+  button:hover { background: #ececec; }
+  button.primary { background: #0b5ed7; border-color: #0b5ed7; color: #fff; }
+  button.primary:hover { background: #0a58ca; }
+  #stats { margin-left: auto; font-size: 13px; color: #444; }
+  #tableWrap { padding: 0 20px 24px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; table-layout: fixed; }
+  thead th { position: sticky; top: 0; background: #fff; border-bottom: 2px solid #999; text-align: left; padding: 8px 10px; z-index: 1; }
+  thead th.num { text-align: right; }
+  tbody td { padding: 5px 10px; border-bottom: 1px solid #eee; }
+  tbody tr:nth-child(even) { background: #fafafa; }
+  tbody tr.selected { background: #e3f0ff; }
+  tbody tr:hover { background: #f0f6ff; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  td.name { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  dialog { width: min(860px, 92vw); border: 1px solid #ccc; border-radius: 8px; padding: 16px; }
+  dialog::backdrop { background: rgba(0,0,0,.3); }
+  dialog h2 { margin: 0 0 10px; font-size: 15px; }
+  #scriptText { width: 100%; height: 52vh; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; box-sizing: border-box; }
+  .dialogButtons { display: flex; gap: 8px; margin-top: 10px; justify-content: flex-end; }
+  #error { color: #b00020; padding: 12px 20px; display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>ASSAS-PWR-1300 — data explorer (Hugging Face mirror)</h1>
+  <div class="controls">
+    <input type="text" id="nameFilter" placeholder="Filter by name (e.g. SBO_KIT, CIEMAT, s124)…">
+    <select id="typeFilter">
+      <option value="">All scenarios</option>
+      <option value="LOCA">LOCA</option>
+      <option value="SBO">SBO</option>
+    </select>
+    <button id="selectFiltered">Select shown</button>
+    <button id="clearSelection">Clear selection</button>
+    <button id="generateScript" class="primary">Download script</button>
+    <span id="stats">Loading scenarios.csv…</span>
+  </div>
+</header>
+<div id="error"></div>
+<div id="tableWrap">
+  <table id="dataTable">
+    <colgroup>
+      <col style="width:36px">
+      <col>
+      <col style="width:90px">
+      <col style="width:100px">
+      <col style="width:140px">
+      <col style="width:100px">
+    </colgroup>
+    <thead>
+      <tr><th></th><th>Scenario name</th><th>Scenario</th><th class="num">Size</th><th class="num">Number of steps</th><th class="num">Duration</th></tr>
+    </thead>
+    <tbody id="tbody"></tbody>
+  </table>
+</div>
+
+<dialog id="scriptDialog">
+  <h2>Download script for the selected datasets</h2>
+  <textarea id="scriptText" readonly spellcheck="false"></textarea>
+  <div class="dialogButtons">
+    <button id="copyScript">Copy to clipboard</button>
+    <button id="saveScript" class="primary">Save as download_assas.sh</button>
+    <button id="closeDialog">Close</button>
+  </div>
+</dialog>
+
+<script>
+const REPO_RESOLVE = "https://huggingface.co/datasets/assas-data/ASSAS-PWR-1300/resolve/main";
+
+let rows = [];
+const selected = new Set();
+
+const tbody = document.getElementById('tbody');
+const nameFilter = document.getElementById('nameFilter');
+const typeFilter = document.getElementById('typeFilter');
+const stats = document.getElementById('stats');
+const errorBox = document.getElementById('error');
+const scriptDialog = document.getElementById('scriptDialog');
+const scriptText = document.getElementById('scriptText');
+
+function parseCSV(text) {
+  const out = [];
+  let row = [], field = '', inQuotes = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (inQuotes) {
+      if (c === '"') {
+        if (text[i + 1] === '"') { field += '"'; i++; }
+        else inQuotes = false;
+      } else field += c;
+    } else if (c === '"') {
+      inQuotes = true;
+    } else if (c === ',') {
+      row.push(field); field = '';
+    } else if (c === '\n') {
+      row.push(field); out.push(row); row = []; field = '';
+    } else if (c !== '\r') {
+      field += c;
+    }
+  }
+  if (field.length || row.length) { row.push(field); out.push(row); }
+  return out;
+}
+
+function fmtSize(bytes) {
+  if (!bytes) return '—';
+  const gib = bytes / 2 ** 30;
+  if (gib >= 1) return gib.toFixed(2) + ' GiB';
+  return (bytes / 2 ** 20).toFixed(0) + ' MiB';
+}
+function fmtSteps(s) { return s ? Number(s).toLocaleString('en-US') : '—'; }
+function fmtDuration(s) { return s ? (Number(s) / 3600).toFixed(1) + ' h' : '—'; }
+
+function render() {
+  let html = '';
+  for (const r of rows) {
+    html += `<tr data-uuid="${r.uuid}" data-name="${r.name.toLowerCase()}" data-type="${r.type}">`
+      + `<td><input type="checkbox" class="sel"></td>`
+      + `<td class="name" title="${r.name}">${r.name}</td>`
+      + `<td>${r.type}</td>`
+      + `<td class="num" title="${r.size.toLocaleString('en-US')} bytes">${fmtSize(r.size)}</td>`
+      + `<td class="num">${fmtSteps(r.steps)}</td>`
+      + `<td class="num">${fmtDuration(r.duration)}</td>`
+      + `</tr>`;
+  }
+  tbody.innerHTML = html;
+}
+
+function updateStats(shown) {
+  if (shown === undefined) {
+    shown = 0;
+    for (const tr of tbody.children) if (tr.style.display !== 'none') shown++;
+  }
+  const selSize = rows.reduce((a, r) => selected.has(r.uuid) ? a + r.size : a, 0);
+  stats.textContent = `${shown} shown / ${rows.length} total — ${selected.size} selected (${fmtSize(selSize)})`;
+}
+
+function applyFilters() {
+  const q = nameFilter.value.trim().toLowerCase();
+  const t = typeFilter.value;
+  let shown = 0;
+  for (const tr of tbody.children) {
+    const ok = (!q || tr.dataset.name.includes(q)) && (!t || tr.dataset.type === t);
+    tr.style.display = ok ? '' : 'none';
+    if (ok) shown++;
+  }
+  updateStats(shown);
+}
+
+function buildScript() {
+  const sel = rows.filter(r => selected.has(r.uuid));
+  const total = sel.reduce((a, r) => a + r.size, 0);
+  // scenario names are not unique in scenarios.csv (re-uploads/variants):
+  // suffix duplicated names with the first 8 chars of the upload UUID
+  const nameCount = {};
+  for (const r of sel) nameCount[r.name] = (nameCount[r.name] || 0) + 1;
+  const hasDuplicates = Object.values(nameCount).some(c => c > 1);
+  const lines = [
+    '#!/usr/bin/env bash',
+    '# Download script generated by the ASSAS-PWR-1300 data explorer (src/hf_data_explorer).',
+    '# Dataset: assas-data/ASSAS-PWR-1300 (Hugging Face mirror of the RADAR KIT collection).',
+    `# Files: ${sel.length} — total size ~${fmtSize(total)}`,
+    '# Usage: bash download_assas.sh [output_dir]   (default output dir: assas_downloads)',
+    '# Existing files are skipped; interrupted downloads are resumed (curl -C -).',
+    'set -euo pipefail',
+    `REPO="${REPO_RESOLVE}"`,
+    'OUT="${1:-assas_downloads}"',
+    'mkdir -p "$OUT"',
+    '',
+    'download() {',
+    '  local path="$1" out="$2"',
+    '  if [ -f "$OUT/$out" ]; then echo "Skipping $out (already exists)"; return 0; fi',
+    '  echo "Downloading $out ..."',
+    '  curl -fL --retry 5 --retry-delay 5 -C - -o "$OUT/$out" "$REPO/$path"',
+    '}',
+    ''
+  ];
+  if (hasDuplicates) {
+    lines.push('# Note: some scenario names appear in several upload records;');
+    lines.push('# duplicated names were suffixed with the first 8 characters of the upload UUID.');
+    lines.push('');
+  }
+  for (const r of sel) {
+    const fname = nameCount[r.name] > 1 ? `${r.name}_${r.uuid.slice(0, 8)}.nc` : `${r.name}.nc`;
+    lines.push(`download "${r.path}" "${fname}"`);
+  }
+  lines.push('', `echo "Done: ${sel.length} file(s) saved in $OUT"`);
+  return lines.join('\n');
+}
+
+tbody.addEventListener('change', e => {
+  const tr = e.target.closest('tr');
+  if (!tr) return;
+  if (e.target.checked) selected.add(tr.dataset.uuid);
+  else selected.delete(tr.dataset.uuid);
+  tr.classList.toggle('selected', e.target.checked);
+  updateStats();
+});
+
+nameFilter.addEventListener('input', applyFilters);
+typeFilter.addEventListener('change', applyFilters);
+
+document.getElementById('selectFiltered').addEventListener('click', () => {
+  for (const tr of tbody.children) {
+    if (tr.style.display === 'none') continue;
+    selected.add(tr.dataset.uuid);
+    tr.classList.add('selected');
+    tr.querySelector('.sel').checked = true;
+  }
+  updateStats();
+});
+
+document.getElementById('clearSelection').addEventListener('click', () => {
+  selected.clear();
+  for (const tr of tbody.children) {
+    tr.classList.remove('selected');
+    tr.querySelector('.sel').checked = false;
+  }
+  updateStats();
+});
+
+document.getElementById('generateScript').addEventListener('click', () => {
+  if (selected.size === 0) {
+    alert('No dataset selected. Tick rows or use "Select shown" first.');
+    return;
+  }
+  scriptText.value = buildScript();
+  scriptDialog.showModal();
+});
+
+document.getElementById('copyScript').addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(scriptText.value);
+  } catch (e) {
+    scriptText.select();
+    document.execCommand('copy');
+  }
+});
+
+document.getElementById('saveScript').addEventListener('click', () => {
+  const blob = new Blob([scriptText.value], { type: 'text/x-sh' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'download_assas.sh';
+  a.click();
+  URL.revokeObjectURL(a.href);
+});
+
+document.getElementById('closeDialog').addEventListener('click', () => scriptDialog.close());
+
+fetch('/scenarios.csv')
+  .then(r => {
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.text();
+  })
+  .then(text => {
+    const csv = parseCSV(text);
+    const idx = {};
+    csv[0].forEach((h, i) => idx[h] = i);
+    rows = csv.slice(1).filter(r => r.length > 5).map(r => ({
+      uuid: r[idx.upload_uuid],
+      name: r[idx.scenario_name],
+      type: r[idx.scenario_type],
+      path: r[idx.path_in_repo],
+      size: Number(r[idx.size_bytes]) || 0,
+      steps: r[idx.number_of_steps],
+      duration: r[idx.duration_s]
+    }));
+    render();
+    applyFilters();
+  })
+  .catch(err => {
+    errorBox.style.display = 'block';
+    errorBox.textContent = 'Failed to load scenarios.csv: ' + err.message;
+    stats.textContent = '';
+  });
+</script>
+</body>
+</html>
